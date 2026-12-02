@@ -1,28 +1,75 @@
 name: Desktop installers
 
 on:
-  push:
-    branches: [main]
-    paths: [.github/workflows/installers.yml]
   workflow_dispatch:
+    inputs:
+      windows_artifact_run:
+        description: Prior successful Windows build run ID, to reuse its installer
+        type: string
+        required: false
 
 permissions:
   contents: read
 
 concurrency:
   group: desktop-installers
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      platforms: ${{ steps.platforms.outputs.include }}
+    steps:
+      - id: platforms
+        env:
+          PRIOR_WINDOWS_RUN: ${{ inputs.windows_artifact_run }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          import os
+
+          platforms = [
+              {"os": "macos-26", "label": "macOS-Apple-Silicon", "arch": "arm64"},
+              {"os": "macos-15-intel", "label": "macOS-Intel", "arch": "x86_64"},
+          ]
+          if not os.environ["PRIOR_WINDOWS_RUN"]:
+              platforms.insert(0, {"os": "windows-2022", "label": "Windows-x64", "arch": "x86_64"})
+          print("include=" + json.dumps(platforms))
+          PY
+
+  reuse_windows:
+    if: inputs.windows_artifact_run != ''
+    name: Publish the tested Windows installer
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer-Windows-x64
+          path: installers
+          run-id: ${{ inputs.windows_artifact_run }}
+          github-token: ${{ github.token }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("transcriber/pyproject.toml", "rb"))["project"]["version"])')"
+          installer="installers/Transcriber-$version-Windows-x64-Setup.exe"
+          test -s "$installer"
+          gh release upload "v$version" "$installer" --clobber
+
   build:
     name: Build ${{ matrix.label }}
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {os: windows-2022, label: Windows-x64, arch: x86_64}
-          - {os: macos-15, label: macOS-Apple-Silicon, arch: arm64}
-          - {os: macos-15-intel, label: macOS-Intel, arch: x86_64}
+        include: ${{ fromJSON(needs.plan.outputs.platforms) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
@@ -106,7 +153,8 @@ jobs:
   publish:
     name: Attach verified installers to the release
     runs-on: ubuntu-latest
-    needs: build
+    needs: [build, reuse_windows]
+    if: always() && needs.build.result == 'success' && (needs.reuse_windows.result == 'success' || needs.reuse_windows.result == 'skipped')
     permissions:
       contents: write
     steps:
@@ -118,16 +166,19 @@ jobs:
           pattern: installer-*
           path: installers
           merge-multiple: true
-      - name: Upload all three installers
+      - name: Upload verified installers
         env:
           GH_TOKEN: ${{ github.token }}
+          PRIOR_WINDOWS_RUN: ${{ inputs.windows_artifact_run }}
         shell: bash
         run: |
           version="$(python3 -c 'import tomllib; print(tomllib.load(open("transcriber/pyproject.toml", "rb"))["project"]["version"])')"
           files=(
-            "installers/Transcriber-$version-Windows-x64-Setup.exe"
             "installers/Transcriber-$version-macOS-arm64.dmg"
             "installers/Transcriber-$version-macOS-x86_64.dmg"
           )
+          if [[ -z "$PRIOR_WINDOWS_RUN" ]]; then
+            files+=("installers/Transcriber-$version-Windows-x64-Setup.exe")
+          fi
           for file in "${files[@]}"; do test -s "$file"; done
           gh release upload "v$version" "${files[@]}" --clobber
