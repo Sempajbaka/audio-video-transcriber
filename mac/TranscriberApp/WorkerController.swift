@@ -104,7 +104,7 @@ final class WorkerController: ObservableObject {
         } else {
             statusLine = "Ошибка движка"
             let detail = (try? String(contentsOf: log, encoding: .utf8))?.suffix(1000)
-            error = detail.map(String.init) ?? "Движок завершился с кодом \(status)."
+            error = detail.map { String($0) } ?? "Движок завершился с кодом \(status)."
         }
     }
 

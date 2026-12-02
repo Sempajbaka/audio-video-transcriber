@@ -37,8 +37,9 @@ struct ContentView: View {
             )
             .onDrop(of: [UTType.fileURL], isTargeted: $isTargeted) { providers in
                 guard let p = providers.first else { return false }
-                _ = p.loadObject(ofClass: NSURL.self) { url, _ in
-                    DispatchQueue.main.async { setFile(url as URL?) }
+                _ = p.loadObject(ofClass: NSURL.self) { item, _ in
+                    guard let url = item as? NSURL else { return }
+                    DispatchQueue.main.async { setFile(url as URL) }
                 }
                 return true
             }
