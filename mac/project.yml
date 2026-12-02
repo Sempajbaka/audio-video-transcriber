@@ -1,0 +1,20 @@
+# project.yml — XcodeGen-спецификация .app (сборка: см. mac/build_app.sh)
+name: Transcriber
+options:
+  bundleIdPrefix: local.transcriber
+  deploymentTarget:
+    macOS: "14.0"
+targets:
+  Transcriber:
+    type: application
+    platform: macOS
+    sources:
+      - path: TranscriberApp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.transcriber.app
+        MACOSX_DEPLOYMENT_TARGET: "14.0"
+        CODE_SIGN_IDENTITY: "-"
+        ENABLE_HARDENED_RUNTIME: NO
+        SWIFT_VERSION: "5.9"
+        INFOPLIST_KEY_NSHumanReadableCopyright: "Локальный офлайн-транскрибатор"

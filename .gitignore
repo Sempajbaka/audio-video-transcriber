@@ -1,0 +1,54 @@
+# Secrets and local credentials
+.env
+.env.*
+!.env.example
+**/telegram_token.txt
+**/telegram_owner.txt
+*.pem
+*.key
+
+# Virtual environments, caches and generated metadata
+.venv/
+**/.venv/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.DS_Store
+Thumbs.db
+
+# User media, model weights and generated outputs
+corpus/
+tests_media/
+jobs/
+archive/
+pretrained/
+*.wav
+*.mp3
+*.m4a
+*.aac
+*.flac
+*.ogg
+*.opus
+*.wma
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.webm
+*.mpeg
+*.mpg
+*.pcm
+*.log
+*.onnx
+*.pt
+*.pth
+*.bin
+*.zip
+
+# Local build outputs
+build/
+dist/

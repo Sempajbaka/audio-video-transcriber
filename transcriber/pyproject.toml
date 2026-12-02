@@ -1,0 +1,24 @@
+[project]
+name = "transcriber"
+version = "0.1.0"
+description = "Локальный мультимодельный транскрибатор (ядро CLI; этап 1)"
+requires-python = ">=3.11"
+dependencies = [
+  "numpy",
+  "onnx-asr>=0.8",
+  "onnxruntime",
+  "jiwer>=3.0",
+  "psutil",
+  "scikit-learn>=1.3",   # диаризация: сферический k-means + силуэт (transcriber.diarize)
+  "python-telegram-bot>=21",  # tgbot: long polling (сеть нужна только для Telegram)
+]
+
+[project.scripts]
+transcribe = "transcriber.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["transcriber*"]
