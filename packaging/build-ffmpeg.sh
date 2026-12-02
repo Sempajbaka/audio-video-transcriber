@@ -17,12 +17,11 @@ cp COPYING.LGPLv2.1 "$target/licenses/"
 
 extra=()
 if [[ ${MSYSTEM:-} == UCRT64 ]]; then
-  extra+=(--extra-ldflags=-static)
+  extra+=(--target-os=mingw32 --arch=x86_64 --extra-ldflags=-static)
 fi
 ./configure --disable-gpl --disable-nonfree --disable-autodetect --disable-doc \
   --disable-debug --disable-ffplay --disable-network --disable-x86asm \
   --disable-encoders --enable-encoder=pcm_s16le "${extra[@]}"
-cp ffbuild/config.log "$target/licenses/build-config.log"
 jobs="$(getconf _NPROCESSORS_ONLN || echo 2)"
 make -j "$jobs" ffmpeg ffprobe
 for tool in ffmpeg ffprobe; do

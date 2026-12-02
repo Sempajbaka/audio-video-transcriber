@@ -66,7 +66,7 @@ jobs:
           python -m PyInstaller --noconfirm --onedir --name TranscriberWorker \
             --collect-all onnx_asr --collect-all onnxruntime \
             --recursive-copy-metadata onnx-asr --copy-metadata huggingface_hub \
-            --copy-metadata scikit-learn "@D${{flags[@]}" packaging/worker.py
+            --copy-metadata scikit-learn "${flags[@]}" packaging/worker.py
       - name: Build and test Windows installer
         if: runner.os == 'Windows'
         shell: pwsh
@@ -74,7 +74,7 @@ jobs:
           python -m PyInstaller --noconfirm --onedir --windowed --name Transcriber --copy-metadata transcriber windows/transcriber_gui.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item packaging/vendor/ffmpeg/bin dist/TranscriberWorker/ffmpeg -Recurse
-          $iscc = "@D${{env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (!(Test-Path -LiteralPath $iscc)) {
             choco install innosetup --yes --no-progress
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -125,5 +125,5 @@ jobs:
             "installers/Transcriber-$version-macOS-arm64.dmg"
             "installers/Transcriber-$version-macOS-x86_64.dmg"
           )
-          for file in "@D${{files[@]}"; do test -s "$file"; done
-          gh release upload "v$version" "@D${{files[@]}" --clobber
+          for file in "${files[@]}"; do test -s "$file"; done
+          gh release upload "v$version" "${files[@]}" --clobber
