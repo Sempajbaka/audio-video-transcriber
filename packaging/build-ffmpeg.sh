@@ -15,21 +15,20 @@ tar -xJf "$build_dir/$archive" -C "$build_dir"
 cd "$build_dir/ffmpeg-$version"
 cp COPYING.LGPLv2.1 "$target/licenses/"
 
-extra=()
+options=(
+  --disable-gpl --disable-nonfree --disable-autodetect --disable-doc
+  --disable-debug --disable-ffplay --disable-network --disable-x86asm
+  --disable-encoders --enable-encoder=pcm_s16le
+)
 suffix=""
 if [[ ${MSYSTEM:-} == UCRT64 ]]; then
-  extra+=(--target-os=mingw32 --arch=x86_64 --extra-ldflags=-static)
+  options+=(--target-os=mingw32 --arch=x86_64 --extra-ldflags=-static)
   suffix=".exe"
 fi
-./configure --disable-gpl --disable-nonfree --disable-autodetect --disable-doc \
-  --disable-debug --disable-ffplay --disable-network --disable-x86asm \
-  --disable-encoders --enable-encoder=pcm_s16le "${extra[@]}"
+./configure "${options[@]}"
 jobs="$(getconf _NPROCESSORS_ONLN || echo 2)"
 make -j "$jobs" "ffmpeg$suffix" "ffprobe$suffix"
 for tool in ffmpeg ffprobe; do
-  if [[ -f "$tool.exe" ]]; then
-    cp "$tool.exe" "$target/bin/"
-  else
-    cp "$tool" "$target/bin/"
-  fi
+  install -m 755 "$tool$suffix" "$target/bin/"
+  "$target/bin/$tool$suffix" -version
 done

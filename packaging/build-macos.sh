@@ -39,7 +39,11 @@ cp LICENSE "$contents/Resources/licenses/"
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
 for binary in "$contents/MacOS/Transcriber" "$worker/TranscriberWorker" "$worker/ffmpeg/ffmpeg"; do
-  [[ "$(lipo -archs "$binary")" == "$arch" ]]
+  actual_arch="$(lipo -archs "$binary")"
+  if [[ "$actual_arch" != "$arch" ]]; then
+    echo "Unexpected architecture in $binary: $actual_arch" >&2
+    exit 1
+  fi
 done
 ln -s /Applications "$stage/Applications"
 
