@@ -11,6 +11,7 @@ struct ContentView: View {
     @State private var isTargeted = false
     @State private var showPicker = false
     @State private var savePanelShown = false
+    @State private var allowModelDownload = true
 
     var body: some View {
         VStack(spacing: 12) {
@@ -36,8 +37,8 @@ struct ContentView: View {
             )
             .onDrop(of: [UTType.fileURL], isTargeted: $isTargeted) { providers in
                 guard let p = providers.first else { return false }
-                _ = p.loadObject(ofClass: URL.self) { url, _ in
-                    DispatchQueue.main.async { setFile(url) }
+                _ = p.loadObject(ofClass: NSURL.self) { url, _ in
+                    DispatchQueue.main.async { setFile(url as URL?) }
                 }
                 return true
             }
@@ -46,13 +47,15 @@ struct ContentView: View {
             ProgressView(value: controller.progress)
                 .frame(maxWidth: .infinity)
             Text(controller.statusLine).font(.footnote).foregroundColor(.secondary)
+            Toggle("Разрешить загрузку моделей", isOn: $allowModelDownload)
+                .disabled(controller.running)
 
             // Кнопки
             HStack(spacing: 12) {
                 if controller.running {
                     Button("Отменить", role: .destructive) { controller.cancel() }
                 } else {
-                    Button("Транскрибировать") { controller.start(fileName: fileName) }
+                    Button("Транскрибировать") { controller.start(allowDownload: allowModelDownload) }
                         .disabled(fileName == nil)
                 }
                 Spacer()
@@ -92,7 +95,8 @@ struct ContentView: View {
         ((fileName as NSString?)?.deletingPathExtension ?? "transcript") + ".txt"
     }
 
-    private func setFile(_ url: URL) {
+    private func setFile(_ url: URL?) {
+        guard let url, !controller.running else { return }
         controller.reset()
         fileName = url.lastPathComponent
         controller.pendingURL = url

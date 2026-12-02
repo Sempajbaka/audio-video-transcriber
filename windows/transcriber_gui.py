@@ -22,6 +22,7 @@ import subprocess
 import sys
 import threading
 import time
+from importlib.metadata import version
 from pathlib import Path
 
 import tkinter as tk
@@ -39,7 +40,9 @@ FILETYPES = [
     ("Все файлы", "*.*"),
 ]
 
-APP_VERSION = "0.3.0 (диаризация + подпись спикеров)"
+FROZEN = getattr(sys, "frozen", False)
+APP_VERSION = version("transcriber") if FROZEN else "0.3.0 (диаризация + подпись спикеров)"
+WORKER_CWD = Path(sys.executable).parent if FROZEN else PKG_DIR
 
 
 def worker_python() -> Path:
@@ -47,6 +50,12 @@ def worker_python() -> Path:
     rel = "Scripts/python.exe" if os.name == "nt" else "bin/python"
     cand = PKG_DIR / ".venv" / rel
     return cand if cand.is_file() else Path(sys.executable)
+
+
+def worker_command() -> list[str]:
+    if FROZEN:
+        return [str(WORKER_CWD / "engine" / "TranscriberWorker.exe")]
+    return [str(worker_python()), "-m", "transcriber.cli"]
 
 
 class Runner:
@@ -66,7 +75,7 @@ class Runner:
 
     def _run(self, input_path: Path, out_txt: Path, allow_download: bool,
              diarize: bool = False, num_speakers: int = 0) -> None:
-        cmd = [str(worker_python()), "-m", "transcriber.cli", str(input_path),
+        cmd = [*worker_command(), str(input_path),
                "-o", str(out_txt), "--progress-json"]
         if allow_download:
             cmd.append("--download")
@@ -74,10 +83,12 @@ class Runner:
             cmd.append("--diarize")
             if num_speakers > 0:
                 cmd += ["--num-speakers", str(num_speakers)]
-        kwargs = dict(cwd=str(PKG_DIR), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        kwargs = dict(cwd=str(WORKER_CWD), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                       text=True, encoding="utf-8", errors="replace")
         if os.name == "nt":
             kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+            if FROZEN:
+                kwargs["creationflags"] |= subprocess.CREATE_NO_WINDOW
         try:
             self.proc = subprocess.Popen(cmd, **kwargs)
         except OSError as e:
@@ -161,11 +172,14 @@ class Runner:
 
     def _sweep(self) -> None:
         """Чистка temp-каталогов заданий (в т.ч. после TerminateProcess, когда движок не успел сам)."""
+        cmd = [*worker_command(), "--sweep-stale-jobs"] if FROZEN else [
+            str(worker_python()), "-c",
+            "from transcriber.cli import sweep_stale_jobs; sweep_stale_jobs(max_age_s=0)",
+        ]
         try:
             subprocess.run(
-                [str(worker_python()), "-c",
-                 "from transcriber.cli import sweep_stale_jobs; sweep_stale_jobs(max_age_s=0)"],
-                cwd=str(PKG_DIR), capture_output=True, timeout=120)
+                cmd, cwd=str(WORKER_CWD), capture_output=True, timeout=120,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" and FROZEN else 0)
         except (OSError, subprocess.SubprocessError):
             pass
 

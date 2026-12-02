@@ -1,0 +1,129 @@
+name: Desktop installers
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/installers.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-installers
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-2022, label: Windows-x64, arch: x86_64}
+          - {os: macos-15, label: macOS-Apple-Silicon, arch: arm64}
+          - {os: macos-15-intel, label: macOS-Intel, arch: x86_64}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Resolve release version
+        shell: bash
+        run: |
+          version="$(python -c 'import tomllib; print(tomllib.load(open("transcriber/pyproject.toml", "rb"))["project"]["version"])')"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: UCRT64
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf
+            make diffutils curl xz
+      - name: Build FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: bash packaging/build-ffmpeg.sh
+      - name: Build FFmpeg (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: bash packaging/build-ffmpeg.sh
+      - name: Install build dependencies
+        shell: bash
+        run: python -m pip install ./transcriber 'pyinstaller>=6.13,<7' 'huggingface_hub<2'
+      - name: Freeze transcription engine
+        shell: bash
+        run: |
+          flags=()
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            flags+=(--target-arch "${{ matrix.arch }}")
+          fi
+          python -m PyInstaller --noconfirm --onedir --name TranscriberWorker \
+            --collect-all onnx_asr --collect-all onnxruntime \
+            --recursive-copy-metadata onnx-asr --copy-metadata huggingface_hub \
+            --copy-metadata scikit-learn "@D${{flags[@]}" packaging/worker.py
+      - name: Build and test Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python -m PyInstaller --noconfirm --onedir --windowed --name Transcriber --copy-metadata transcriber windows/transcriber_gui.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item packaging/vendor/ffmpeg/bin dist/TranscriberWorker/ffmpeg -Recurse
+          $iscc = "@D${{env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path -LiteralPath $iscc)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          & $iscc "/DReleaseVersion=$env:VERSION" packaging/windows.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setup = Get-Item "installers/Transcriber-$env:VERSION-Windows-x64-Setup.exe"
+          $destination = Join-Path $env:RUNNER_TEMP 'Transcriber Installed'
+          $status = Start-Process -FilePath $setup.FullName -ArgumentList @(
+            '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/DIR="' + $destination + '"')
+          ) -WindowStyle Hidden -Wait -PassThru
+          if ($status.ExitCode -ne 0) { throw "Installer exited $($status.ExitCode)" }
+          if (!(Test-Path (Join-Path $destination 'Transcriber.exe'))) { throw 'GUI missing' }
+          & (Join-Path $destination 'engine/TranscriberWorker.exe') --verify-runtime
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build and test macOS disk image
+        if: runner.os == 'macOS'
+        shell: bash
+        run: bash packaging/build-macos.sh "$VERSION" "${{ matrix.arch }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ matrix.label }}
+          path: installers/*
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    name: Attach verified installers to the release
+    runs-on: ubuntu-latest
+    needs: build
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installer-*
+          path: installers
+          merge-multiple: true
+      - name: Upload all three installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("transcriber/pyproject.toml", "rb"))["project"]["version"])')"
+          files=(
+            "installers/Transcriber-$version-Windows-x64-Setup.exe"
+            "installers/Transcriber-$version-macOS-arm64.dmg"
+            "installers/Transcriber-$version-macOS-x86_64.dmg"
+          )
+          for file in "@D${{files[@]}"; do test -s "$file"; done
+          gh release upload "v$version" "@D${{files[@]}" --clobber

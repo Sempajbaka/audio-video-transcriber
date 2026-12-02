@@ -1,7 +1,3 @@
-// WorkerController.swift — запуск локального Python-воркера как дочернего процесса.
-// Безопасность: прямые аргументы Process API (без shell-строки → нет shell-инъекций),
-// отмена = SIGTERM группе процессов, при зависании SIGKILL (план этапа 7 п.3).
-
 import AppKit
 import Foundation
 
@@ -15,84 +11,80 @@ final class WorkerController: ObservableObject {
     var pendingURL: URL?
 
     private var process: Process?
-    private var stdoutPipe: Pipe?
-    private var stderrPipe: Pipe?
-
-    private var workerPython: URL {
-        // Встроенное изолированное окружение внутри .app (mac/setup_python.sh создаёт его до сборки)
-        Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/python/bin/python3")
-    }
-
-    private var workerScript: URL {
-        Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/transcriber/run_worker.py")
-    }
+    private var outputBuffer = Data()
+    private var cancelled = false
 
     func reset() {
-        text = ""; progress = 0; statusLine = "Готово к работе"; error = nil
+        text = ""
+        progress = 0
+        statusLine = "Готово к работе"
+        error = nil
     }
 
-    func start(fileName: String?) {
-        guard let url = pendingURL, !running else { return }
-        text = ""; progress = 0.05
-        statusLine = "Запуск воркера…"
-        running = true
-
-        let proc = Process()
-        proc.executableURL = workerPython
-        // Путь передаётся как аргумент процесса — экранирование shell не требуется
-        proc.arguments = [workerScript.path, "--input", url.path,
-                          "--output-txt", url.deletingPathExtension().appendingPathExtension("txt").path,
-                          "--json-progress", "/tmp/transcriber_\(Int.random(in: 1000...9999)).json"]
-        proc.environment = ["PYTHONUNBUFFERED": "1", "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"]
-        proc.currentDirectoryURL = Bundle.main.resourceURL
-
-        let out = Pipe(); let err = Pipe()
-        proc.standardOutput = out; proc.standardError = err
-        stdoutPipe = out; stderrPipe = err
-        process = proc
-
-        out.fileHandleForReading.readabilityHandler = { [weak self] h in
-            let data = h.availableData
-            guard !data.isEmpty, let s = String(data: data, encoding: .utf8) else { return }
-            DispatchQueue.main.async { self?.handleWorkerOutput(s) }
+    func start(allowDownload: Bool) {
+        guard let input = pendingURL, !running else { return }
+        guard let resources = Bundle.main.resourceURL else {
+            error = "Ресурсы приложения недоступны."
+            return
         }
-        err.fileHandleForReading.readabilityHandler = { h in
-            let data = h.availableData
-            if let s = String(data: data, encoding: .utf8), !s.isEmpty {
-                DispatchQueue.main.async { /* лог ошибок — в статус при крахе */ }
+        reset()
+        cancelled = false
+        outputBuffer.removeAll()
+        let job = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let result = job.appendingPathComponent("transcript.txt")
+        let log = job.appendingPathComponent("worker.log")
+        let securityScope = input.startAccessingSecurityScopedResource()
+        do {
+            try FileManager.default.createDirectory(at: job, withIntermediateDirectories: false)
+            try Data().write(to: log)
+            let logHandle = try FileHandle(forWritingTo: log)
+            let proc = Process()
+            let pipe = Pipe()
+            let executable = resources.appendingPathComponent("TranscriberWorker/TranscriberWorker")
+            if FileManager.default.isExecutableFile(atPath: executable.path) {
+                proc.executableURL = executable
+                proc.arguments = [input.path, "-o", result.path, "--progress-json"]
+                if allowDownload { proc.arguments?.append("--download") }
+            } else {
+                proc.executableURL = resources.appendingPathComponent("python/bin/python3")
+                proc.arguments = [resources.appendingPathComponent("transcriber/run_worker.py").path,
+                                  "--input", input.path, "--output-txt", result.path]
             }
-        }
-        proc.terminationHandler = { [weak self] p in
-            DispatchQueue.main.async {
-                self?.running = false
-                if p.terminationStatus == 0 {
-                    self?.progress = 1
-                    self?.statusLine = "Готово"
-                } else {
-                    self?.statusLine = "Ошибка воркера (код \(p.terminationStatus))"
-                    self?.error = self?.readStderr() ?? "воркер завершился с ошибкой"
+            proc.standardOutput = pipe
+            proc.standardError = logHandle
+            pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+                let data = handle.availableData
+                if !data.isEmpty {
+                    DispatchQueue.main.async { self?.receive(data) }
                 }
             }
-        }
-        do {
+            proc.terminationHandler = { [weak self] finished in
+                DispatchQueue.main.async {
+                    pipe.fileHandleForReading.readabilityHandler = nil
+                    try? logHandle.close()
+                    defer {
+                        if securityScope { input.stopAccessingSecurityScopedResource() }
+                        try? FileManager.default.removeItem(at: job)
+                    }
+                    self?.finish(status: finished.terminationStatus, result: result, log: log)
+                }
+            }
             try proc.run()
+            process = proc
+            running = true
+            statusLine = "Запуск движка"
         } catch {
-            running = false
-            self.error = "Не удалось запустить воркер: \(error.localizedDescription)"
+            if securityScope { input.stopAccessingSecurityScopedResource() }
+            try? FileManager.default.removeItem(at: job)
+            self.error = "Не удалось запустить движок: \(error.localizedDescription)"
         }
     }
 
     func cancel() {
-        guard let proc = process else { return }
+        guard let process, process.isRunning else { return }
+        cancelled = true
         statusLine = "Отмена…"
-        // SIGTERM группе (spawn type posix), затем SIGKILL при зависании — как в плане
-        if let pid = proc.processIdentifier as pid_t?, pid > 0 {
-            kill(-pid, SIGTERM)
-            DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
-                if proc.isRunning { kill(-pid, SIGKILL) }
-            }
-        }
-        proc.terminate()
+        process.terminate()
     }
 
     func copyToPasteboard() {
@@ -100,23 +92,33 @@ final class WorkerController: ObservableObject {
         NSPasteboard.general.setString(text, forType: .string)
     }
 
-    private func readStderr() -> String? {
-        guard let data = try? stderrPipe?.fileHandleForReading.readDataToEndOfFile() else { return nil }
-        return String(data: data, encoding: .utf8)?.suffix(800).description
+    private func finish(status: Int32, result: URL, log: URL) {
+        process = nil
+        running = false
+        if cancelled || status == 130 {
+            statusLine = "Обработка отменена"
+        } else if status == 0, let decoded = try? String(contentsOf: result, encoding: .utf8) {
+            text = decoded
+            progress = 1
+            statusLine = "Готово"
+        } else {
+            statusLine = "Ошибка движка"
+            let detail = (try? String(contentsOf: log, encoding: .utf8))?.suffix(1000)
+            error = detail.map(String.init) ?? "Движок завершился с кодом \(status)."
+        }
     }
 
-    private func handleWorkerOutput(_ line: String) {
-        // Воркер печатает JSON-строки прогресса: {"stage": "...", "pct": 0.42}
-        for linePart in line.split(separator: "\n") where linePart.hasPrefix("{") {
-            if let data = linePart.data(using: .utf8),
-               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                if let pct = obj["pct"] as? Double {
-                    progress = min(max(pct, progress), 0.99)
-                }
-                if let stage = obj["stage"] as? String {
-                    statusLine = stage
-                }
+    private func receive(_ data: Data) {
+        guard running, !cancelled else { return }
+        outputBuffer.append(data)
+        while let newline = outputBuffer.firstIndex(of: 10) {
+            let line = Data(outputBuffer[..<newline])
+            outputBuffer.removeSubrange(...newline)
+            guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
+                continue
             }
+            if let fraction = object["pct"] as? Double { progress = min(max(fraction, progress), 0.99) }
+            if let stage = object["stage"] as? String { statusLine = stage }
         }
     }
 }

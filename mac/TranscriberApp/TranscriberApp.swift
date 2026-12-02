@@ -6,10 +6,9 @@ import SwiftUI
 @main
 struct TranscriberApp: App {
     var body: some Scene {
-        WindowGroup {
+        WindowGroup("Транскрибатор") {
             ContentView()
                 .frame(minWidth: 560, minHeight: 480)
         }
-        .windowTitle("Транскрибатор")
     }
 }
